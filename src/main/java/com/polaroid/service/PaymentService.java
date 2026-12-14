@@ -2,9 +2,11 @@ package com.polaroid.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.polaroid.exception.BadRequestException;
 import com.polaroid.exception.ForbiddenException;
 import com.polaroid.exception.ResourceNotFoundException;
 import com.polaroid.model.Order;
+import com.polaroid.model.enums.OrderStatus;
 import com.polaroid.model.enums.PaymentStatus;
 import com.polaroid.repository.OrderRepository;
 import lombok.RequiredArgsConstructor;
@@ -19,6 +21,7 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.regex.Matcher;
@@ -70,7 +73,29 @@ public class PaymentService {
         return billOrder(order, orderNumber);
     }
 
+    /**
+     * Seller action: issue a fresh bill for an unpaid order (for example after a failed
+     * attempt) and record who re-issued it. The new bill replaces the previous reference
+     * and restarts the 24h payment window.
+     */
+    public Map<String, String> reissuePaymentLink(String orderNumber, String adminEmail) {
+        Order order = orderRepository.findByOrderNumber(orderNumber)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderNumber));
+
+        Map<String, String> payment = billOrder(order, orderNumber);
+        orderService.recordPaymentLinkReissued(orderNumber, adminEmail);
+        return payment;
+    }
+
     private Map<String, String> billOrder(Order order, String orderNumber) {
+        if (order.getPaymentStatus() == PaymentStatus.PAID || order.getPaymentStatus() == PaymentStatus.REFUNDED) {
+            throw new BadRequestException("Order is already paid - no payment link needed");
+        }
+        if (order.getStatus() == OrderStatus.CANCELLED || order.getStatus() == OrderStatus.EXPIRED
+                || order.getStatus() == OrderStatus.REFUNDED) {
+            throw new BadRequestException("Order is closed - reopen it before issuing a payment link");
+        }
+
         // Bill amount always comes from the server-calculated order total.
         // Reject unavailable selections or pricing the customer has not seen
         // (requires reconfirmation via POST /api/orders/{orderNumber}/confirm-price).
@@ -97,8 +122,13 @@ public class PaymentService {
             String response = restTemplate.postForObject(TOYYIBPAY_API_URL, params, String.class);
             
             String billCode = extractBillCode(response);
-            
+
+            // A fresh bill means the customer is expected to pay again: restart the payment
+            // window from now and let the reminder/auto-cancel sweeper see this order.
             order.setToyyibpayRef(billCode);
+            order.setPaymentLinkIssuedAt(LocalDateTime.now());
+            order.setPaymentStatus(PaymentStatus.PENDING);
+            order.setPaymentReminderSentAt(null);
             orderRepository.save(order);
             
             Map<String, String> result = new HashMap<>();

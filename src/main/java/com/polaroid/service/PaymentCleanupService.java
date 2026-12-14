@@ -23,6 +23,10 @@ public class PaymentCleanupService {
     private final OrderService orderService;
     private final EmailService emailService;
 
+    /** Statuses that still expect money from the customer. */
+    private static final List<PaymentStatus> AWAITING_PAYMENT_STATUSES =
+            List.of(PaymentStatus.PENDING, PaymentStatus.FAILED);
+
     @Value("${app.payment.expiration-hours:24}")
     private int expirationHours;
 
@@ -36,13 +40,13 @@ public class PaymentCleanupService {
         LocalDateTime expirationThreshold = now.minusHours(expirationHours);
         LocalDateTime reminderThreshold = now.minusHours(reminderHours);
 
-        List<Order> expiredOrders = orderRepository.findByPaymentStatusAndCreatedAtBefore(
-                PaymentStatus.PENDING, expirationThreshold);
+        List<Order> expiredOrders = orderRepository.findByPaymentStatusInAndCreatedAtBefore(
+                AWAITING_PAYMENT_STATUSES, expirationThreshold);
 
         for (Order order : expiredOrders) {
             if (!awaitingPayment(order)) continue;
-            // A reopened order gets a fresh payment window; createdAt is unchanged.
-            if (order.getReopenedAt() != null && order.getReopenedAt().isAfter(expirationThreshold)) continue;
+            // A reopened order or a re-issued payment link gets a fresh window; createdAt is unchanged.
+            if (paymentWindowStart(order).isAfter(expirationThreshold)) continue;
             try {
                 order.setStatus(OrderStatus.CANCELLED);
                 order.setCancelledAt(LocalDateTime.now());
@@ -55,17 +59,17 @@ public class PaymentCleanupService {
             }
         }
 
-        List<Order> reminderOrders = orderRepository.findByPaymentStatusAndCreatedAtBefore(
-                PaymentStatus.PENDING, reminderThreshold);
+        List<Order> reminderOrders = orderRepository.findByPaymentStatusInAndCreatedAtBefore(
+                AWAITING_PAYMENT_STATUSES, reminderThreshold);
 
         for (Order order : reminderOrders) {
-            LocalDateTime effectiveCreatedAt = effectiveCreatedAt(order);
+            LocalDateTime windowStart = paymentWindowStart(order);
             if (awaitingPayment(order)
                     && order.getPaymentReminderSentAt() == null
-                    && effectiveCreatedAt.isAfter(expirationThreshold)
-                    && !effectiveCreatedAt.isAfter(reminderThreshold)) {
-                log.info("Payment reminder needed for order {} (created {}, customer {})",
-                        order.getOrderNumber(), effectiveCreatedAt, order.getCustomerEmail());
+                    && windowStart.isAfter(expirationThreshold)
+                    && !windowStart.isAfter(reminderThreshold)) {
+                log.info("Payment reminder needed for order {} (window started {}, customer {})",
+                        order.getOrderNumber(), windowStart, order.getCustomerEmail());
                 if (emailService.sendPaymentReminder(order)) {
                     order.setPaymentReminderSentAt(now);
                     orderRepository.save(order);
@@ -90,16 +94,28 @@ public class PaymentCleanupService {
     }
 
     static boolean awaitingPayment(Order order) {
-        return order.getPaymentStatus() == PaymentStatus.PENDING
-                && (order.getStatus() == OrderStatus.PENDING || order.getStatus() == OrderStatus.DRAFT)
+        boolean unpaid = order.getPaymentStatus() == PaymentStatus.PENDING
+                || order.getPaymentStatus() == PaymentStatus.FAILED;
+        if (!unpaid) return false;
+        // FAILED orders that predate payment_link_issued_at (or never had a bill re-issued)
+        // keep their photos until an admin decides; only bill issuance on the current code
+        // starts a FAILED order's expiry clock.
+        if (order.getPaymentStatus() == PaymentStatus.FAILED && order.getPaymentLinkIssuedAt() == null) return false;
+        return (order.getStatus() == OrderStatus.PENDING || order.getStatus() == OrderStatus.DRAFT)
                 && (order.getPaymentProofUrl() == null || order.getPaymentProofUrl().isBlank()
                     || "REJECTED".equals(order.getPaymentReviewStatus()));
     }
 
-    private LocalDateTime effectiveCreatedAt(Order order) {
-        return order.getReopenedAt() != null && order.getReopenedAt().isAfter(order.getCreatedAt())
-                ? order.getReopenedAt()
-                : order.getCreatedAt();
+    /** Start of the current payment window: latest of creation, reopen and re-issued link. */
+    static LocalDateTime paymentWindowStart(Order order) {
+        LocalDateTime start = order.getCreatedAt();
+        if (order.getReopenedAt() != null && (start == null || order.getReopenedAt().isAfter(start))) {
+            start = order.getReopenedAt();
+        }
+        if (order.getPaymentLinkIssuedAt() != null && (start == null || order.getPaymentLinkIssuedAt().isAfter(start))) {
+            start = order.getPaymentLinkIssuedAt();
+        }
+        return start;
     }
 
     private void sendPaymentReminder(Order order) {

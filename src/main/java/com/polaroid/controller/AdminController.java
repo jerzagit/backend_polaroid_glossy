@@ -44,6 +44,7 @@ public class AdminController {
     private final StatsService statsService;
     private final PrintSizeService printSizeService;
     private final com.polaroid.service.FileService fileService;
+    private final com.polaroid.service.PaymentService paymentService;
     
     @GetMapping("/stats/overview")
     @PreAuthorize("hasAnyRole('ADMIN', 'MARKETING')")
@@ -174,6 +175,15 @@ public class AdminController {
         return ResponseEntity.status(org.springframework.http.HttpStatus.FOUND)
                 .location(java.net.URI.create(fileService.paymentProofRedirect(orderNumber, authentication.getName())))
                 .build();
+    }
+
+    @PostMapping("/orders/{orderNumber}/payment-link")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<Map<String, String>> reissuePaymentLink(
+            @PathVariable String orderNumber, Authentication authentication) {
+        Map<String, String> payment = paymentService.reissuePaymentLink(orderNumber, authentication.getName());
+        payment.put("success", "true");
+        return ResponseEntity.ok(payment);
     }
 
     /**

@@ -91,6 +91,10 @@ public class Order extends Auditable {
     @Column(name = "payment_reminder_sent_at")
     private LocalDateTime paymentReminderSentAt;
 
+    /** When the current ToyyibPay bill was issued; restarts the payment window on every re-issue. */
+    @Column(name = "payment_link_issued_at")
+    private LocalDateTime paymentLinkIssuedAt;
+
     @Column(name = "upload_reminder_sent_at")
     private LocalDateTime uploadReminderSentAt;
 

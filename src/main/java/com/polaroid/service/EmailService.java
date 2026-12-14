@@ -135,7 +135,7 @@ public class EmailService {
             helper.setReplyTo(supportEmail);
             helper.setSubject("Payment Reminder / Peringatan Pembayaran - " + order.getOrderNumber());
 
-            String deadline = order.getCreatedAt()
+            String deadline = PaymentCleanupService.paymentWindowStart(order)
                     .plusHours(expirationHours)
                     .format(DateTimeFormatter.ofPattern("dd/MM/yyyy hh:mm a"));
 

@@ -93,6 +93,8 @@ public interface OrderRepository extends JpaRepository<Order, UUID>, JpaSpecific
 
     List<Order> findByPaymentStatusAndCreatedAtBefore(PaymentStatus paymentStatus, LocalDateTime createdAt);
 
+    List<Order> findByPaymentStatusInAndCreatedAtBefore(List<PaymentStatus> paymentStatuses, LocalDateTime createdAt);
+
     @Query("SELECT o FROM Order o WHERE o.paymentProofUrl IS NOT NULL")
     List<Order> findWithPaymentProof();
 
