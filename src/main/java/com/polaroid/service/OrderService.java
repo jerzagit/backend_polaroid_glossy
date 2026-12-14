@@ -825,6 +825,15 @@ public class OrderService {
         return response;
     }
 
+    /** Records that a seller re-issued the payment link for an unpaid order. */
+    @Transactional
+    public void recordPaymentLinkReissued(String orderNumber, String adminEmail) {
+        Order order = orderRepository.findByOrderNumber(orderNumber)
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found: " + orderNumber));
+        addStatusHistory(order, order.getStatus(), "Payment link re-issued by " + adminEmail);
+        orderRepository.save(order);
+    }
+
     private void pauseRetentionForPaidCancellation(Order order) {
         if (order.getStatus() == OrderStatus.CANCELLED || order.getStatus() == OrderStatus.EXPIRED) {
             order.setFilesDeleteAfter(null);

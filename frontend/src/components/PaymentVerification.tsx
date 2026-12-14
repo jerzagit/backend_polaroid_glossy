@@ -15,6 +15,8 @@ export default function PaymentVerification({ order, isAdmin, onUpdated, onStart
   order: Order; isAdmin: boolean; onUpdated: (order: Order) => void; onStartProcessing: () => void; updating: boolean;
 }) {
   const [review, setReview] = useState<Review | null>(null);
+  const [proofLink, setProofLink] = useState('');
+  const retriedLink = useRef(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -26,10 +28,33 @@ export default function PaymentVerification({ order, isAdmin, onUpdated, onStart
   const [confirmed, setConfirmed] = useState(false);
   const [action, setAction] = useState<'APPROVE' | 'REJECT' | null>(null);
   const [reviewedProof, setReviewedProof] = useState('');
+  const [payLink, setPayLink] = useState('');
   const dialog = useRef<HTMLDialogElement>(null);
   const active = order.status === 'PENDING' || (order.status as string) === 'DRAFT';
   const unpaid = order.paymentStatus !== 'PAID' && (order.paymentStatus as string) !== 'REFUNDED';
   const canReview = isAdmin && active && unpaid;
+  const canReissueLink = isAdmin && active && unpaid && (order.paymentMethod || '').toLowerCase() === 'toyyibpay';
+  const reissueLink = async () => {
+    if (saving.current) return;
+    saving.current = true; setBusy(true); setError(''); setPayLink('');
+    try {
+      const { data } = await orderAPI.reissuePaymentLink(order.orderNumber);
+      if (!data?.paymentUrl) throw new Error('No payment link returned');
+      setPayLink(data.paymentUrl);
+      await refresh();
+    } catch (e) { setError(errorMessage(e)); }
+    finally { saving.current = false; setBusy(false); }
+  };
+  const copyPayLink = async () => {
+    try { await navigator.clipboard.writeText(payLink); } catch { /* the input below stays selectable */ }
+  };
+  const receiptUrl = proofLink || review?.proofUrl || '';
+  const loadProofLink = async () => {
+    try {
+      const { data } = await orderAPI.paymentProofLink(order.orderNumber);
+      if (data?.url) setProofLink(data.url);
+    } catch { /* keep the review payload's URL rather than showing nothing */ }
+  };
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -40,6 +65,12 @@ export default function PaymentVerification({ order, isAdmin, onUpdated, onStart
   }, [order.id, order.updatedAt, order.paymentProofUrl, isAdmin]);
 
   useEffect(() => {
+    if (!isAdmin || !review?.proofKey) return;
+    retriedLink.current = false;
+    void loadProofLink();
+  }, [isAdmin, review?.proofKey, order.orderNumber, order.updatedAt]);
+
+  useEffect(() => {
     if (action && !dialog.current?.open) dialog.current?.showModal();
     if (!action && dialog.current?.open) dialog.current.close();
   }, [action]);
@@ -48,6 +79,7 @@ export default function PaymentVerification({ order, isAdmin, onUpdated, onStart
     const [orderResponse, reviewResponse] = await Promise.all([orderAPI.getById(order.id), orderAPI.paymentReview(order.id)]);
     onUpdated(orderResponse.data);
     setReview(reviewResponse.data);
+    await loadProofLink();
   };
   const upload = async () => {
     if (!file || saving.current) return;
@@ -89,11 +121,25 @@ export default function PaymentVerification({ order, isAdmin, onUpdated, onStart
     {order.paymentProofSource && <p className="text-text-muted">Proof source: {order.paymentProofSource === 'WHATSAPP' ? 'WhatsApp' : 'System upload'}</p>}
     {order.paymentReference && <p className="text-text-muted break-words">Reference: {order.paymentReference}</p>}
     {order.paymentVerifiedAt && <p className="text-text-muted">Verified by {order.paymentVerifiedBy} on {new Date(order.paymentVerifiedAt).toLocaleString()}{order.paymentAmountReceived != null && ` · RM ${order.paymentAmountReceived.toFixed(2)} received`}</p>}
-    {isAdmin && review?.proofUrl && <a href={review.proofUrl} target="_blank" rel="noreferrer" className="block w-fit">
-      <img src={review.proofUrl} alt="Customer payment receipt" className="max-h-56 max-w-full border border-border object-contain" />
+    {isAdmin && receiptUrl && <a href={receiptUrl} target="_blank" rel="noreferrer" className="block w-fit">
+      <img src={receiptUrl} alt="Customer payment receipt"
+        onError={() => { if (retriedLink.current) return; retriedLink.current = true; void loadProofLink(); }}
+        className="max-h-56 max-w-full border border-border object-contain" />
       <span className="mt-2 block text-xs text-accent underline">Open receipt</span>
     </a>}
     {isAdmin && <button type="button" className={button} disabled={busy || updating} onClick={() => { setError(''); refresh().catch(e => setError(errorMessage(e))); }}>Refresh proof</button>}
+    {canReissueLink && <div className="border border-border p-4 space-y-3">
+      <p className="text-text-muted">Generate a fresh ToyyibPay bill for this order. The previous bill is replaced and the customer's 24h payment window restarts from now.</p>
+      <button type="button" className={button} disabled={busy || updating} onClick={reissueLink}>{busy ? 'Please wait...' : payLink ? 'Re-issue again' : 'Re-issue payment link'}</button>
+      {payLink && <div className="space-y-2">
+        <input readOnly value={payLink} aria-label="New payment link" onFocus={e => e.currentTarget.select()} className={input} />
+        <div className="flex flex-wrap gap-3">
+          <button type="button" className={button} onClick={copyPayLink}>Copy link</button>
+          <a href={payLink} target="_blank" rel="noreferrer" className={button + ' inline-block'}>Open link</a>
+        </div>
+        <p className="text-xs text-text-muted">Send this link to the customer. Their payment status returns to PENDING and the window starts again.</p>
+      </div>}
+    </div>}
     {canReview && <>
       <div className="border border-border p-4 space-y-3">
         <p className="text-text-muted">Attach the receipt received through WhatsApp. Uploading proof does not mark the order paid.</p>
